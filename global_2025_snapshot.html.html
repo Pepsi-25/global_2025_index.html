@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Grounded AI Chat</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom scrollbar styling for aesthetics */
+        .chat-messages::-webkit-scrollbar {
+            width: 8px;
+        }
+        .chat-messages::-webkit-scrollbar-thumb {
+            background-color: #cbd5e1; /* Gray-300 */
+            border-radius: 10px;
+        }
+        .chat-messages::-webkit-scrollbar-track {
+            background: #f1f5f9; /* Gray-100 */
+        }
+        
+        /* Set Inter font */
+        html { font-family: 'Inter', sans-serif; }
+    </style>
+</head>
+<body class="bg-gray-50 flex flex-col h-screen p-4 sm:p-6 lg:p-8">
+
+    <!-- Header -->
+    <header class="py-3 px-4 mb-4 bg-white shadow-md rounded-xl">
+        <h1 class="text-2xl font-bold text-gray-800 flex items-center">
+            <svg class="w-6 h-6 mr-2 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"></path></svg>
+            AEB. Chat AI
+        </h1>
+    </header>
+    const apiKey = "";
+    <!-- Chat Messages Area -->
+    <div id="messages-area" class="chat-messages flex-grow overflow-y-auto bg-white p-4 rounded-xl shadow-inner mb-4 space-y-4">
+        <!-- Messages will be injected here by JavaScript -->
+        <div id="messages-end-ref"></div>
+    </div>
+
+    <!-- Input Form Area -->
+    <form id="chat-form" class="flex space-x-3 p-3 bg-white rounded-xl shadow-2xl">
+        <input
+            type="text"
+            id="chat-input"
+            placeholder="Ask me anything... (e.g., 'What is the latest tech news?')"
+            class="flex-grow p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition duration-150 outline-none"
+        />
+        <button
+            type="submit"
+            id="send-button"
+            class="bg-indigo-600 hover:bg-indigo-700 text-white p-3 rounded-xl shadow-md disabled:bg-indigo-400 transition duration-150 flex items-center justify-center"
+        >
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"></path>
+            </svg>
+        </button>
+    </form>
+
+    <script>
+        // --- Configuration Constants ---
+        const apiKey = ""; 
+        const MODEL_NAME = "gemini-2.5-flash-preview-05-20";
+        const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent?key=${apiKey}`;
+
+        // --- Global State ---
+        /** * @typedef {{uri: string, title: string}} Source
+         * @typedef {'user' | 'model'} Role
+         * @typedef {{role: Role, text: string, sources?: Source[]}} Message
+         * @type {Message[]} 
+         */
+        let messages = [
+            { role: 'model', text: "Hello! I'm your AI assistant. How can I help you today? I can now search the web for up-to-date information!" }
+        ];
+        let isLoading = false;
+
+        // --- DOM Elements ---
+        const messagesArea = document.getElementById('messages-area');
+        const chatForm = document.getElementById('chat-form');
+        const chatInput = document.getElementById('chat-input');
+        const sendButton = document.getElementById('send-button');
+        const messagesEndRef = document.getElementById('messages-end-ref');
+
+        /**
+         * Utility function to implement exponential backoff for API retries.
+         * @param {() => Promise<Response>} fetcher - The async function that performs the fetch request.
+         * @param {number} maxRetries - The maximum number of retries.
+         * @returns {Promise<Response>}
+         */
+        const fetchWithBackoff = async (fetcher, maxRetries = 5) => {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetcher();
+                    if (response.status !== 429) {
+                        return response;
+                    }
+                } catch (error) {
+                    if (i === maxRetries - 1) throw error;
+                }
+
+                const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                await new Promise(resolve => setTimeout(resolve, delay));
+            }
+            throw new Error("API call failed after maximum retries.");
+        };
+
+        /**
+         * Updates the loading state in the UI.
+         * @param {boolean} state 
+         */
+        const setIsLoading = (state) => {
+            isLoading = state;
+            chatInput.disabled = state;
+            sendButton.disabled = state || !chatInput.value.trim();
+            renderMessages(); // Re-render to show/hide loading spinner
+        }
+
+        /**
+         * Renders all messages to the DOM and ensures auto-scrolling.
+         */
+        const renderMessages = () => {
+            messagesArea.innerHTML = ''; // Clear existing messages
+            
+            messages.forEach((msg, index) => {
+                const isUser = msg.role === 'user';
+                
+                const messageContainer = document.createElement('div');
+                messageContainer.className = `flex ${isUser ? 'justify-end' : 'justify-start'}`;
+
+                const messageBubble = document.createElement('div');
+                messageBubble.className = `max-w-xs sm:max-w-md lg:max-w-lg p-3 rounded-xl shadow-lg transition-all duration-300 text-sm ${
+                    isUser
+                        ? 'bg-indigo-500 text-white rounded-br-none'
+                        : 'bg-gray-100 text-gray-800 rounded-tl-none border border-gray-200'
+                }`;
+
+                const messageText = document.createElement('p');
+                messageText.textContent = msg.text;
+                messageBubble.appendChild(messageText);
+
+                // Add Sources/Citations if they exist for model messages
+                if (!isUser && msg.sources && msg.sources.length > 0) {
+                    const sourceContainer = document.createElement('div');
+                    sourceContainer.className = "mt-2 pt-2 border-t border-gray-300 text-xs text-gray-600 space-y-1";
+                    
+                    const sourcesTitle = document.createElement('p');
+                    sourcesTitle.className = "font-semibold mt-1";
+                    sourcesTitle.textContent = "Sources:";
+                    sourceContainer.appendChild(sourcesTitle);
+
+                    msg.sources.forEach((source, srcIndex) => {
+                        const link = document.createElement('a');
+                        link.href = source.uri;
+                        link.target = "_blank";
+                        link.rel = "noopener noreferrer";
+                        link.className = "block text-indigo-500 hover:text-indigo-600 truncate transition-colors duration-150";
+                        link.title = source.title;
+                        
+                        const titleText = source.title;
+                        link.textContent = `${srcIndex + 1}. ${titleText.substring(0, 50)}${titleText.length > 50 ? '...' : ''}`;
+                        
+                        sourceContainer.appendChild(link);
+                    });
+
+                    messageBubble.appendChild(sourceContainer);
+                }
+
+                messageContainer.appendChild(messageBubble);
+                messagesArea.appendChild(messageContainer);
+            });
+            
+            // Add Loading Spinner if loading
+            if (isLoading) {
+                const loadingHtml = `
+                    <div class="flex justify-start">
+                        <div class="max-w-xs p-3 rounded-xl bg-gray-100 text-gray-600 border border-gray-200">
+                            <div class="flex items-center space-x-2">
+                                <span class="w-3 h-3 bg-indigo-500 rounded-full animate-pulse"></span>
+                                <span>Typing...</span>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                const loadingDiv = document.createElement('div');
+                loadingDiv.innerHTML = loadingHtml;
+                messagesArea.appendChild(loadingDiv);
+            }
+
+            // Auto-scroll logic
+            messagesArea.scrollTop = messagesArea.scrollHeight;
+        };
+
+        /**
+         * Sends the user's message to the Gemini API.
+         * @param {Event} e - Form submission event.
+         */
+        const sendMessage = async (e) => {
+            e.preventDefault();
+            const userQuery = chatInput.value.trim();
+            if (!userQuery) return;
+
+            // 1. Add user message to history and update state
+            const newUserMessage = { role: 'user', text: userQuery };
+            messages = [...messages, newUserMessage];
+            chatInput.value = '';
+            setIsLoading(true);
+            renderMessages();
+
+            // 2. Prepare chat history for API payload (using text from all messages)
+            const chatHistory = messages.map(msg => ({
+                role: msg.role === 'model' ? 'model' : 'user', 
+                parts: [{ text: msg.text }]
+            }));
+            
+            // We use the last 6 messages to maintain a brief context
+            const contents = chatHistory.slice(-6);
+
+            // 3. Construct API payload
+            const payload = {
+                contents: contents, 
+                systemInstruction: {
+                    parts: [{ text: "You are a helpful, friendly, and concise AI assistant. Respond conversationally, professionally, and use Google Search for current events. If you use external information, provide citation links." }]
+                },
+                // Enable Google Search Grounding
+                tools: [{ "google_search": {} }],
+            };
+
+            const fetcher = () => fetch(API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+
+            try {
+                const response = await fetchWithBackoff(fetcher);
+                const result = await response.json();
+
+                const candidate = result.candidates?.[0];
+                const modelText = candidate?.content?.parts?.[0]?.text;
+
+                let sources = [];
+                const groundingMetadata = candidate?.groundingMetadata;
+                if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                    sources = groundingMetadata.groundingAttributions
+                        .map(attribution => ({
+                            uri: attribution.web?.uri,
+                            title: attribution.web?.title,
+                        }))
+                        .filter(source => source.uri && source.title); 
+                }
+
+                if (modelText) {
+                    const newModelMessage = { role: 'model', text: modelText, sources };
+                    messages = [...messages, newModelMessage];
+                } else {
+                    messages = [...messages, { role: 'model', text: "Sorry, I couldn't get a response. Please try again." }];
+                }
+
+            } catch (error) {
+                console.error('Gemini API Error:', error);
+                messages = [...messages, { role: 'model', text: "An internal error occurred while connecting to the AI service." }];
+            } finally {
+                setIsLoading(false);
+                renderMessages();
+            }
+        };
+        
+        // Handle input change to enable/disable the button
+        chatInput.addEventListener('input', () => {
+            sendButton.disabled = isLoading || !chatInput.value.trim();
+        });
+
+        // Event listener for form submission
+        chatForm.addEventListener('submit', sendMessage);
+
+        // Initial render when the page loads
+        window.onload = () => {
+            renderMessages();
+        };
+
+    </script>
+</body>
+</html>
